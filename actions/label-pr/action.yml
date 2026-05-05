@@ -1,0 +1,163 @@
+name: Label PR
+description: >
+  Downloads the labeler-input artifact produced by collect-pr-label-data,
+  validates it against the triggering workflow_run, applies path-based labels
+  via actions/labeler, and applies gitmoji labels from commit messages.
+
+  Must be called from a workflow triggered by workflow_run. The calling job
+  should set: actions:read, contents:read, pull-requests:write, issues:write.
+  The calling workflow should run actions/checkout before this action so that
+  the labeler config file is available in the workspace.
+
+inputs:
+  github-token:
+    description: GitHub token with required permissions
+    required: false
+    default: ${{ github.token }}
+  labeler-config-path:
+    description: Path to the path-based labeler config within the checked-out repo
+    required: false
+    default: ".github/labeler.yml"
+
+runs:
+  using: composite
+  steps:
+    - name: Discover PR label input artifact
+      id: artifact
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const { owner, repo } = context.repo;
+          const runId = context.payload.workflow_run.id;
+
+          const artifacts = await github.paginate(
+            github.rest.actions.listWorkflowRunArtifacts,
+            { owner, repo, run_id: runId, per_page: 100 }
+          );
+
+          const matches = artifacts
+            .map((a) => a.name)
+            .filter((name) => /^pr-labeler-input-\d+$/.test(name));
+
+          if (matches.length !== 1) {
+            core.setFailed(
+              `Expected exactly 1 PR label input artifact on workflow_run ${runId}, got ${matches.length}. ` +
+              `Matching: ${matches.length > 0 ? matches.join(", ") : "(none)"}. ` +
+              `All: ${artifacts.map((a) => a.name).join(", ") || "(none)"}.`
+            );
+            return;
+          }
+
+          core.setOutput("artifact_name", matches[0]);
+
+    - name: Download PR label input artifact
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        github-token: ${{ inputs.github-token }}
+        run-id: ${{ github.event.workflow_run.id }}
+        name: ${{ steps.artifact.outputs.artifact_name }}
+        path: .
+
+    - name: Validate artifact and extract PR number
+      id: pr
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require("fs");
+          const payloadPath = "labeler-input.json";
+
+          if (!fs.existsSync(payloadPath)) {
+            core.setFailed("Missing labeler-input.json artifact.");
+            return;
+          }
+
+          let payload;
+          try {
+            payload = JSON.parse(fs.readFileSync(payloadPath, "utf8"));
+          } catch (error) {
+            core.setFailed(`Invalid labeler-input.json: ${error.message}`);
+            return;
+          }
+
+          const prNumber = Number(payload.pr_number);
+          const headSha = payload.head_sha;
+          const runSha = payload.run_sha;
+          const workflowRun = context.payload.workflow_run;
+          const runPRs = workflowRun.pull_requests ?? [];
+
+          if (!Number.isInteger(prNumber) || prNumber <= 0) {
+            core.setFailed("Invalid PR number in artifact.");
+            return;
+          }
+          if (typeof runSha !== "string" || runSha.length === 0) {
+            core.setFailed(`Invalid run SHA in artifact: got ${typeof runSha}.`);
+            return;
+          }
+          if (typeof headSha !== "string" || headSha.length === 0) {
+            core.setFailed(`Invalid PR head SHA in artifact: got ${typeof headSha}.`);
+            return;
+          }
+          if (runSha !== workflowRun.head_sha) {
+            core.setFailed("Artifact run SHA does not match workflow_run head SHA.");
+            return;
+          }
+
+          let runPR = runPRs.find((pr) => pr.number === prNumber);
+
+          if (!runPR) {
+            let prData;
+            try {
+              const response = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: prNumber,
+              });
+              prData = response.data;
+            } catch (error) {
+              core.setFailed(`Unable to fetch PR ${prNumber} for validation.`);
+              return;
+            }
+
+            const prHeadSha = prData.head?.sha;
+            if (typeof prHeadSha !== "string" || prHeadSha.length === 0) {
+              core.setFailed("Fetched PR is missing a valid head SHA.");
+              return;
+            }
+            if (prHeadSha !== runSha) {
+              core.setFailed("PR from artifact does not match workflow_run head SHA.");
+              return;
+            }
+            runPR = prData;
+            core.warning(
+              "workflow_run.pull_requests did not include the PR; validated via direct PR lookup."
+            );
+          }
+
+          if (runPR) {
+            const runPRHeadSha = runPR.head?.sha;
+            if (typeof runPRHeadSha === "string") {
+              if (headSha !== runPRHeadSha) {
+                core.setFailed("Artifact PR head SHA does not match workflow_run PR head SHA.");
+                return;
+              }
+            } else {
+              core.warning("workflow_run PR head SHA unavailable; skipped consistency check.");
+            }
+          }
+
+          core.setOutput("pr_number", String(prNumber));
+
+    - name: Apply path-based labels
+      uses: actions/labeler@634933edcd8ababfe52f92936142cc22ac488b1b # v6.0.1
+      with:
+        repo-token: ${{ inputs.github-token }}
+        configuration-path: ${{ inputs.labeler-config-path }}
+        pr-number: ${{ steps.pr.outputs.pr_number }}
+
+    - name: Label from commit emojis
+      uses: nstarman/cz-gitmoji-action/actions/label-from-commits@main
+      with:
+        github-token: ${{ inputs.github-token }}
+        pr-number: ${{ steps.pr.outputs.pr_number }}

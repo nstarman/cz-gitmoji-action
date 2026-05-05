@@ -1,0 +1,44 @@
+name: Sync gitmoji labels
+description: >
+  Downloads the canonical gitmoji labels from nstarman/cz-gitmoji-action and
+  syncs them to the calling repository using EndBug/label-sync.
+  Optionally merges an extra repo-specific labels file before syncing.
+
+inputs:
+  token:
+    description: GitHub token with issues:write permission
+    required: false
+    default: ${{ github.token }}
+  extra-labels-file:
+    description: Path to a repo-specific labels YAML file to append to the gitmoji set
+    required: false
+    default: ""
+  delete-other-labels:
+    description: Delete labels in the repo that are not in the synced set
+    required: false
+    default: "false"
+  ref:
+    description: Git ref of nstarman/cz-gitmoji-action to fetch labels from
+    required: false
+    default: "main"
+
+runs:
+  using: composite
+  steps:
+    - name: Download gitmoji labels
+      shell: bash
+      run: |
+        curl -fsSL \
+          "https://raw.githubusercontent.com/nstarman/cz-gitmoji-action/${{ inputs.ref }}/.github/labels.yml" \
+          -o "${{ runner.temp }}/gitmoji-labels.yml"
+
+    - name: Merge extra labels
+      if: inputs.extra-labels-file != ''
+      shell: bash
+      run: cat "${{ inputs.extra-labels-file }}" >> "${{ runner.temp }}/gitmoji-labels.yml"
+
+    - uses: EndBug/label-sync@v2
+      with:
+        config-file: ${{ runner.temp }}/gitmoji-labels.yml
+        delete-other-labels: ${{ inputs.delete-other-labels }}
+        token: ${{ inputs.token }}

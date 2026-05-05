@@ -1,0 +1,66 @@
+name: Label PR from commit emojis
+description: >
+  Reads all commits on a PR, extracts leading gitmoji characters, and adds the
+  corresponding repository labels. Labels must already exist in the repo
+  (e.g. synced via the sync-labels action).
+
+inputs:
+  github-token:
+    description: GitHub token with pull-requests:write and issues:write permission
+    required: false
+    default: ${{ github.token }}
+  pr-number:
+    description: The pull request number to label
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Label from commit emojis
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        PR_NUMBER: ${{ inputs.pr-number }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const pull_number = Number(process.env.PR_NUMBER);
+          if (!Number.isInteger(pull_number) || pull_number <= 0) {
+            core.setFailed("Invalid PR number.");
+            return;
+          }
+
+          const repoLabels = await github.paginate(
+            github.rest.issues.listLabelsForRepo,
+            { owner: context.repo.owner, repo: context.repo.repo, per_page: 100 }
+          );
+
+          const labelMap = {};
+          for (const label of repoLabels) {
+            const match = label.name.match(/^(\p{Emoji}[‍️]*)/u);
+            if (match) labelMap[match[1]] = label.name;
+          }
+
+          const commits = await github.paginate(
+            github.rest.pulls.listCommits,
+            { owner: context.repo.owner, repo: context.repo.repo, pull_number, per_page: 100 }
+          );
+
+          const labelsToAdd = new Set();
+          for (const commit of commits) {
+            const message = commit.commit.message;
+            for (const [emoji, label] of Object.entries(labelMap)) {
+              if (message.startsWith(emoji)) {
+                labelsToAdd.add(label);
+                break;
+              }
+            }
+          }
+
+          if (labelsToAdd.size > 0) {
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pull_number,
+              labels: Array.from(labelsToAdd),
+            });
+          }

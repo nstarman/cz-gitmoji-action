@@ -1,0 +1,7 @@
+{
+  "name": "cz-gitmoji-action",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

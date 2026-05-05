@@ -1,0 +1,48 @@
+name: Collect PR label data
+description: >
+  Creates a labeler-input.json artifact containing the PR number and head SHA.
+  Must be called from a workflow triggered by the pull_request event.
+  The artifact is later consumed by the label-pr action in a workflow_run workflow,
+  which runs with elevated permissions safely separated from the untrusted PR context.
+
+inputs:
+  retention-days:
+    description: Number of days to retain the artifact
+    required: false
+    default: "3"
+
+runs:
+  using: composite
+  steps:
+    - name: Collect PR label input
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          const fs = require("fs");
+          const pr = context.payload.pull_request;
+          if (!pr) {
+            core.setFailed("This action only supports pull_request events.");
+            return;
+          }
+          const prHeadSha = pr.head.sha;
+          if (typeof prHeadSha !== "string" || prHeadSha.length === 0) {
+            core.setFailed("Missing PR head SHA.");
+            return;
+          }
+          const payload = {
+            pr_number: pr.number,
+            head_sha: prHeadSha,
+            run_sha: prHeadSha,
+          };
+          fs.writeFileSync(
+            "labeler-input.json",
+            JSON.stringify(payload),
+            { encoding: "utf8" }
+          );
+
+    - name: Upload PR label input artifact
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: pr-labeler-input-${{ github.event.pull_request.number }}
+        path: labeler-input.json
+        retention-days: ${{ inputs.retention-days }}
